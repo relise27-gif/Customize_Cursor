@@ -45,7 +45,9 @@ dword = (B << 16) | (G << 8) | R
 
 ---
 
-## 검증 중 발견한 것: 색칠은 레지스트리가 하지 않는다
+## 적용 테스트 결과 (2026-08-27)
+
+### 색칠은 레지스트리가 하지 않는다
 
 색상을 바꾸는 순간 윈도우는 커서 경로 자체를 갈아치운다.
 
@@ -54,26 +56,32 @@ Cursors\Arrow : C:\WINDOWS\cursors\aero_arrow.cur
              -> C:\Users\<사용자>\AppData\Local\Microsoft\Windows\Cursors\arrow_eoa.cur
 ```
 
-즉 **윈도우가 색칠된 `.cur` 파일을 직접 생성해서** `%LOCALAPPDATA%`에 깔고, 커서 경로를 거기로 돌린다. `CursorColor`는 화면에 직접 반영되는 값이 아니라 **그 파일을 만들 때 참조하는 입력값**일 가능성이 크다.
+**윈도우가 색칠된 `.cur` 파일을 직접 생성해서** `%LOCALAPPDATA%`에 깔고 경로를 거기로 돌린다. `CursorColor`는 화면에 직접 반영되는 값이 아니라 그 파일을 만들 때 참조하는 입력값이다.
 
-이게 사실이면 `CursorColor`만 바꾸고 `SPI_SETCURSORS`를 호출해봐야 `arrow_eoa.cur`이 옛날 색 그대로라 화면은 안 변한다. 반대로 크기(`CursorBaseSize`)는 렌더링 시점에 스케일되므로 즉시 반영될 가능성이 높다. **크기와 색상의 답이 서로 다를 수 있다.**
+### 무엇이 되고 무엇이 안 되는가
 
-남은 질문 세 가지:
+레지스트리에 값을 쓰고 `SystemParametersInfo(SPI_SETCURSORS)`를 호출한 결과:
 
-1. `CursorBaseSize`를 쓰고 새로고침하면 크기가 즉시 바뀌는가?
-2. `CursorColor`를 쓰고 새로고침하면 색이 즉시 바뀌는가? (= `*_eoa.cur`이 재생성되는가?)
-3. 커서 경로(`Cursors\Arrow` 등)까지 직접 써넣으면 흑/백/반전 전환은 즉시 되는가?
+| 시도 | 결과 | 근거 |
+|---|---|---|
+| 커서 경로(`Cursors\Arrow` 등) 교체 → 흑/백/반전 | **작동** | `ApplyScheme -Style Black` 실행 후 커서가 검정으로 바뀜 |
+| `CursorColor` 변경 → 임의 색상 | **작동 안 함** | 빨강→파랑으로 썼으나 화면은 빨강 그대로. `*_eoa.cur` 수정 시각도 변하지 않음 (재생성 안 됨) |
+| `CursorBaseSize` 변경 → 크기 | **작동 안 함** | 32→96, 32→64 두 번 모두 화면 크기 그대로 |
 
-`-Mode Apply`, `-Mode Files`, `-Mode ApplyScheme`가 각각 이걸 확인한다.
+`SPI_SETCURSORS`는 **경로가 가리키는 파일을 다시 읽어올 뿐**이다. `CursorBaseSize`를 재적용하지도, `*_eoa.cur`을 재생성하지도 않는다. 그 둘은 설정 앱 내부에서만 일어나는 동작으로 보인다.
 
-### 결과에 따른 설계
+### 주의: SPI_SETCURSORS 의 반환값을 믿지 말 것
 
-| 1 | 2 | 3 | 결론 |
-|---|---|---|---|
-| O | O | — | **방식 A 완승.** 레지스트리 값만 쓰면 끝 |
-| O | X | O | **하이브리드.** 크기 + 흑/백/반전은 레지스트리, 임의 색상만 `.cur` 직접 생성 |
-| O | X | X | 크기만 레지스트리, 색상 전체를 `.cur` 생성으로 (방식 B) |
-| X | X | X | 전부 방식 B. 재로그인 없이는 불가능하면 프로젝트 재검토 |
+`SPIF_UPDATEINIFILE`을 함께 넘기면 **반환값이 `False`인데도 커서 갱신은 실제로 수행된다**(`LastError`는 0). 흑/백/반전 전환이 성공한 실행에서도 반환값은 `False`였다. 반환값만 보고 실패로 판단하면 안 된다.
+
+### 남은 확인 사항
+
+크기 조절이 안 되면 이 프로그램의 존재 의의가 절반 날아간다. 두 가지를 확인 중이다.
+
+1. `-Mode RefreshMatrix` — 플래그 조합(0x00/0x01/0x02/0x03)에 따라 결과가 달라지는가
+2. `-Mode SetCursor -Size N` — `LoadImage`로 `.cur`을 원하는 픽셀 크기로 읽어 `SetSystemCursor`로 올리면 크기가 바뀌는가
+
+2번이 되면 크기 조절은 이 경로로 구현한다. 임의 색상도 결국 색칠한 `.cur`을 직접 만들어 같은 API로 올리는 방식이 된다.
 
 ---
 
@@ -88,7 +96,9 @@ Cursors\Arrow : C:\WINDOWS\cursors\aero_arrow.cur
 | `Files` | 윈도우가 생성한 `*_eoa.cur` 파일 목록과 마지막 수정 시각 |
 | `Apply` | `CursorBaseSize` / `CursorType` / `CursorColor`를 직접 쓰고 `SPI_SETCURSORS` 호출 |
 | `ApplyScheme` | 위에 더해 **커서 경로 17개까지** 직접 써넣음 (`-Style White\|Black\|Inverted\|Custom`) |
-| `Refresh` | `SPI_SETCURSORS`만 호출 |
+| `Refresh` | `SPI_SETCURSORS`만 호출 (SetCursor 되돌리기에도 사용) |
+| `RefreshMatrix` | `SPI_SETCURSORS`를 플래그 4종으로 호출하고 반환값/LastError 비교 |
+| `SetCursor` | `LoadImage` + `SetSystemCursor`로 화살표를 지정 픽셀 크기로 직접 교체 (`-Size N`) |
 | `Backup` / `Restore` | 백업 / 복구 |
 
 ```powershell
@@ -97,6 +107,8 @@ powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Watch
 powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Files
 powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Apply -Size 96 -Color "#0000FF" -Type 6
 powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode ApplyScheme -Style Black -Size 64
+powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode RefreshMatrix
+powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode SetCursor -Size 192
 powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Restore
 ```
 

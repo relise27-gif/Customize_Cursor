@@ -12,6 +12,8 @@
    powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Apply -Size 96 -Color "#FF0000" -Type 6
    powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Files
    powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode ApplyScheme -Style Black -Size 64
+   powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode RefreshMatrix
+   powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode SetCursor -Size 192
    powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Restore
 
  관리자 권한 불필요 (HKCU만 건드림)
@@ -20,7 +22,7 @@
 #>
 
 param(
-    [ValidateSet('Show', 'Watch', 'Apply', 'ApplyScheme', 'Files', 'Refresh', 'Backup', 'Restore')]
+    [ValidateSet('Show', 'Watch', 'Apply', 'ApplyScheme', 'Files', 'Refresh', 'RefreshMatrix', 'SetCursor', 'Backup', 'Restore')]
     [string]$Mode = 'Show',
 
     [ValidateSet('White', 'Black', 'Inverted', 'Custom')]
@@ -30,6 +32,8 @@ param(
     [string]$Color = '',     # "#RRGGBB"
     [int]$Type = -1,         # CursorType. 값 의미는 Watch 모드로 직접 알아낼 것
     [switch]$RgbOrder,       # 색상을 COLORREF(BGR) 대신 0x00RRGGBB 순서로 기록
+    [string]$CurFile = '',   # SetCursor 전용. 비우면 %SystemRoot%\cursors\aero_arrow.cur
+
     [switch]$NoLog           # 로그 파일 기록 끄기
 )
 
@@ -56,23 +60,90 @@ if (-not ('Win32.Spi' -as [type])) {
     Add-Type -Namespace Win32 -Name Spi -MemberDefinition @'
 [DllImport("user32.dll", SetLastError = true)]
 public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+
+[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern IntPtr LoadImage(IntPtr hinst, string lpszName, uint uType,
+                                      int cxDesired, int cyDesired, uint fuLoad);
+
+[DllImport("user32.dll", SetLastError = true)]
+public static extern bool SetSystemCursor(IntPtr hcur, uint id);
 '@
 }
+
+$IMAGE_CURSOR    = 2
+$LR_LOADFROMFILE = 0x0010
+$OCR_NORMAL      = 32512
 
 $SPI_SETCURSORS      = 0x0057
 $SPIF_UPDATEINIFILE  = 0x01
 $SPIF_SENDCHANGE     = 0x02
 
+# SPIF_UPDATEINIFILE 을 함께 넘기면 반환값이 False 로 오면서도 커서 갱신은
+# 실제로 수행되는 것으로 관찰됐다(2026-08-27, build 26200). 반환값만 보고
+# 실패로 단정하면 안 된다. 기본값은 SPIF_SENDCHANGE 단독.
 function Invoke-CursorRefresh {
-    $flags = $SPIF_UPDATEINIFILE -bor $SPIF_SENDCHANGE
-    $ok = [Win32.Spi]::SystemParametersInfo($SPI_SETCURSORS, 0, [IntPtr]::Zero, $flags)
+    param([uint32]$Flags = 0x02)
+    $ok = [Win32.Spi]::SystemParametersInfo($SPI_SETCURSORS, 0, [IntPtr]::Zero, $Flags)
     $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-    if ($ok) {
-        Write-Host "  SPI_SETCURSORS 호출 성공 (반환값일 뿐, 화면 반영 여부는 눈으로 확인해야 함)" -ForegroundColor Green
-    } else {
-        Write-Host "  SPI_SETCURSORS 실패 (Win32 error $err)" -ForegroundColor Red
-    }
+    $color = if ($ok) { 'Green' } else { 'Yellow' }
+    Write-Host ("  SPI_SETCURSORS(flags=0x{0:X2}) 반환={1}  LastError={2}" -f $Flags, $ok, $err) -ForegroundColor $color
+    Write-Host "  (반환값이 무엇이든 화면 반영 여부는 눈으로 확인해야 합니다)" -ForegroundColor DarkGray
     return $ok
+}
+
+# 어떤 플래그 조합이 통하는지 한 번에 확인
+function Invoke-RefreshMatrix {
+    Write-Host ""
+    Write-Host "=== SPI_SETCURSORS 플래그 조합 ===" -ForegroundColor Cyan
+    foreach ($f in @(0x00, 0x01, 0x02, 0x03)) {
+        $name = switch ($f) {
+            0 { '없음' }
+            1 { 'UPDATEINIFILE' }
+            2 { 'SENDCHANGE' }
+            3 { 'UPDATEINIFILE|SENDCHANGE' }
+        }
+        $ok  = [Win32.Spi]::SystemParametersInfo($SPI_SETCURSORS, 0, [IntPtr]::Zero, $f)
+        $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        Write-Host ("  flags=0x{0:X2}  {1,-26} 반환={2,-5} LastError={3}" -f $f, $name, $ok, $err)
+    }
+    Write-Host ""
+}
+
+# --- SetSystemCursor: .cur 파일을 원하는 픽셀 크기로 직접 올려본다 ------------
+# 레지스트리의 CursorBaseSize 가 SPI_SETCURSORS 로 재적용되지 않는 것으로
+# 보이므로, 크기를 우리가 직접 지정할 수 있는지 확인한다. 이게 되면 크기
+# 조절은 이 경로로 구현할 수 있다.
+function Invoke-SetSystemCursor {
+    Write-Host ""
+    Write-Host "=== SetSystemCursor 테스트 ===" -ForegroundColor Cyan
+    Show-OsInfo
+    Write-Host ""
+
+    $path = if ($CurFile -ne '') { $CurFile } else { Join-Path $env:SystemRoot 'cursors\aero_arrow.cur' }
+    if (-not (Test-Path $path)) { throw "커서 파일이 없습니다: $path" }
+    $px = if ($Size -gt 0) { $Size } else { 0 }
+
+    Write-Host "  파일 : $path"
+    Write-Host "  요청 크기 : $(if ($px -gt 0) { "$px x $px" } else { '원본 크기' })"
+
+    $h = [Win32.Spi]::LoadImage([IntPtr]::Zero, $path, $IMAGE_CURSOR, $px, $px, $LR_LOADFROMFILE)
+    $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    if ($h -eq [IntPtr]::Zero) {
+        Write-Host "  LoadImage 실패 (Win32 error $err)" -ForegroundColor Red
+        return
+    }
+    Write-Host ("  LoadImage 성공 : handle 0x{0:X}" -f [int64]$h) -ForegroundColor Green
+
+    # SetSystemCursor 는 핸들 소유권을 가져가므로 우리가 파괴하면 안 된다
+    $ok = [Win32.Spi]::SetSystemCursor($h, $OCR_NORMAL)
+    $err2 = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    $color = if ($ok) { 'Green' } else { 'Red' }
+    Write-Host ("  SetSystemCursor(OCR_NORMAL) 반환={0}  LastError={1}" -f $ok, $err2) -ForegroundColor $color
+
+    Write-Host ""
+    Write-Host "  >>> 지금 마우스를 움직여보세요. 화살표 커서 크기가 바뀌었습니까?" -ForegroundColor White
+    Write-Host "  되돌리기: -Mode Refresh  (시스템 커서를 레지스트리 기준으로 다시 읽어옴)" -ForegroundColor DarkGray
+    Write-Host ""
 }
 
 # --- 레지스트리 읽기 (값 + 타입까지 보존) --------------------------------------
@@ -490,7 +561,9 @@ try {
         'Apply'   { Save-Backup; Set-CursorValues }
         'ApplyScheme' { Save-Backup; Set-CursorScheme }
         'Files'   { Show-EoaFiles }
-        'Refresh' { Invoke-CursorRefresh | Out-Null }
+        'Refresh'       { Invoke-CursorRefresh | Out-Null }
+        'RefreshMatrix' { Invoke-RefreshMatrix }
+        'SetCursor'     { Invoke-SetSystemCursor }
         'Backup'  { Save-Backup }
         'Restore' { Restore-Backup }
     }
