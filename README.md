@@ -2,141 +2,132 @@
 
 윈도우 마우스 커서의 **크기**와 **색상**을 빠르게 바꾸는 초경량 로컬 프로그램.
 
-- 기능은 크기 조절, 색상 조절, 프리셋 2개. 그 이상은 만들지 않는다.
-- 설치 불필요, 관리자 권한 불필요 (`HKCU`만 건드림).
+- 설치 불필요, 관리자 권한 불필요, 단일 exe
+- 빌드에 Visual Studio나 .NET SDK가 필요 없다 — 윈도우에 기본 포함된 컴파일러를 쓴다
 
-## 현재 단계
+## 빌드
 
-레지스트리 방식(방식 A)이 성립하는지 검증 중. `cursor-probe.ps1`이 그 도구다.
+```cmd
+git clone https://github.com/relise27-gif/Customize_Cursor.git
+cd Customize_Cursor
+build.cmd
+```
+
+`CursorTool.exe`가 만들어진다. `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`를 쓰므로 윈도우 10/11이면 추가 설치가 없다. 그래서 소스는 **C# 5 문법만** 사용한다 (문자열 보간, null 조건 연산자 등 금지).
+
+## 사용
+
+`CursorTool.exe`를 실행하면 창 하나가 뜬다.
+
+| 기능 | 설명 |
+|---|---|
+| 크기 | 32~256px, 16px 단위 (윈도우 설정의 1~15단계와 같은 값) |
+| 색상 | 프리셋 8종 + 직접 선택(RGB 피커) + **기본**(윈도우 커서 그대로) |
+| 프리셋 | 2칸. 현재 설정을 저장하고 한 번에 불러온다 |
+| 윈도우 기본으로 | 원래 커서로 즉시 복구 |
+| 윈도우 시작 시 자동 적용 | 로그온할 때 설정을 다시 적용한다 |
+
+설정은 exe 옆 `cursor-settings.txt`에 저장된다. 사람이 읽고 고칠 수 있는 형식이다.
+
+```
+size=96
+color=#FF0000        # 또는 system
+autostart=1
+preset1=96,#FF0000
+preset2=160,system
+```
+
+### 적용 범위
+
+- **화살표 커서**: 크기 + 색상
+- **나머지 커서**(글자 입력, 로딩, 크기 조절 등): 크기만. 색은 건드리지 않는다
+- 레지스트리에 파일 경로가 비어 있는 커서(윈도우 내장 기본값)는 건너뛴다
+
+화살표만 커지면 글자 입력 커서 등이 그대로 작아서 어색하기 때문에 크기는 전체에 적용한다.
+
+### 알아둘 것
+
+`SetSystemCursor`로 바꾼 커서는 **로그오프하면 사라진다.** 재부팅 후에도 유지하려면 **윈도우 시작 시 자동 적용**을 켜야 한다. 이 옵션은 `HKCU\...\CurrentVersion\Run`에 `CursorTool.exe /apply`를 등록하고, 그 모드는 창 없이 설정을 적용한 뒤 바로 종료한다.
 
 ---
 
-## 검증 완료된 사실
+## 왜 이렇게 만들었나 — 검증 기록
 
-Windows 10 Home 25H2 / build 26200.9168 에서 Watch 모드로 직접 확인.
+레지스트리 값만 바꾸면 될 거라 예상했지만, **실제로 확인해보니 그 방식으로는 크기 조절이 안 됐다.** 그 과정이 `cursor-probe.ps1`에 남아 있다.
 
-### 크기
+검증 환경: Windows 10 Home 25H2 / build 26200.9168
 
-| 슬라이더 | 1 | 2 | 3 | 4 | … | 15 |
-|---|---|---|---|---|---|---|
-| `HKCU\Control Panel\Cursors\CursorBaseSize` | 32 | 48 | 64 | 80 | … | 256 |
-| `HKCU\Software\Microsoft\Accessibility\CursorSize` | 1 | 2 | 3 | 4 | … | 15 |
+### 레지스트리 매핑 (확인 완료)
 
-`CursorBaseSize = 32 + 16 × (슬라이더 - 1)`. 두 값이 함께 기록된다.
-
-### 색상 종류 — `HKCU\Software\Microsoft\Accessibility\CursorType`
-
-| 값 | 의미 | 그때 설정되는 커서 구성표 |
+| 항목 | 위치 | 값 |
 |---|---|---|
-| `0` | 흰색 (기본) | `Windows Aero` — `%SystemRoot%\cursors\aero_*.cur` |
-| `1` | 검정 | `Windows Black` — `%SystemRoot%\cursors\*_r.cur` |
-| `2` | 반전 | `Windows Inverted` — `%SystemRoot%\cursors\*_i.cur` |
-| `6` | **사용자 지정 색** | `Windows Aero` — `%LOCALAPPDATA%\Microsoft\Windows\Cursors\*_eoa.cur` |
+| 크기 | `HKCU\Control Panel\Cursors\CursorBaseSize` | `32 + 16 × (슬라이더 - 1)`, 32~256 |
+| 크기(인덱스) | `HKCU\Software\Microsoft\Accessibility\CursorSize` | 1~15 |
+| 색상 종류 | `HKCU\Software\Microsoft\Accessibility\CursorType` | 0=흰색, 1=검정, 2=반전, 6=사용자 지정 |
+| 색상 값 | `HKCU\Software\Microsoft\Accessibility\CursorColor` | COLORREF `0x00BBGGRR`. `#FF0000` → `0x000000FF` |
 
-`3`은 설정 앱의 추천 색상 스와치를 눌렀을 때 관찰됐다. 우리가 쓸 값은 **6**이다.
+### 무엇이 되고 무엇이 안 되는가
 
-### 색상 값 — `HKCU\Software\Microsoft\Accessibility\CursorColor`
+레지스트리에 값을 쓰고 `SystemParametersInfo(SPI_SETCURSORS)`를 호출한 결과:
 
-**COLORREF (`0x00BBGGRR`)** 확정. 순수 빨강 `#FF0000` → `0x000000FF`.
+| 시도 | 결과 |
+|---|---|
+| 커서 경로(`Cursors\Arrow` 등) 교체 → 흑/백/반전 | **작동** |
+| `CursorColor` 변경 → 임의 색상 | **작동 안 함** |
+| `CursorBaseSize` 변경 → 크기 | **작동 안 함** |
+| `LoadImage`(픽셀 크기 지정) + `SetSystemCursor` | **작동** ← 이 방식을 채택 |
 
-```
-dword = (B << 16) | (G << 8) | R
-```
-
----
-
-## 적용 테스트 결과 (2026-08-27)
+`SPI_SETCURSORS`는 **경로가 가리키는 파일을 다시 읽어올 뿐**이다. `CursorBaseSize`를 재적용하지도, 색칠된 커서 파일을 재생성하지도 않는다.
 
 ### 색칠은 레지스트리가 하지 않는다
 
-색상을 바꾸는 순간 윈도우는 커서 경로 자체를 갈아치운다.
+설정 앱에서 색을 바꾸면 윈도우는 색칠된 `.cur` 파일을 직접 만들어 깔고 경로를 거기로 돌린다.
 
 ```
 Cursors\Arrow : C:\WINDOWS\cursors\aero_arrow.cur
              -> C:\Users\<사용자>\AppData\Local\Microsoft\Windows\Cursors\arrow_eoa.cur
 ```
 
-**윈도우가 색칠된 `.cur` 파일을 직접 생성해서** `%LOCALAPPDATA%`에 깔고 경로를 거기로 돌린다. `CursorColor`는 화면에 직접 반영되는 값이 아니라 그 파일을 만들 때 참조하는 입력값이다.
+`CursorColor`는 화면에 직접 반영되는 값이 아니라 그 파일을 만들 때 참조하는 입력값이다. 그리고 그 재생성을 외부에서 촉발하는 방법을 찾지 못했다. 그래서 이 프로그램은 **색칠한 화살표를 직접 그려서 `.cur`로 만들고** 같은 API로 올린다.
 
-### 무엇이 되고 무엇이 안 되는가
+### 함정: SPI_SETCURSORS 의 반환값
 
-레지스트리에 값을 쓰고 `SystemParametersInfo(SPI_SETCURSORS)`를 호출한 결과:
+`SPIF_UPDATEINIFILE`(0x01)을 함께 넘기면 **반환값이 `False`인데도 커서 갱신은 실제로 수행된다**(`LastError`는 0). 플래그별 반환값:
 
-| 시도 | 결과 | 근거 |
-|---|---|---|
-| 커서 경로(`Cursors\Arrow` 등) 교체 → 흑/백/반전 | **작동** | `ApplyScheme -Style Black` 실행 후 커서가 검정으로 바뀜 |
-| `CursorColor` 변경 → 임의 색상 | **작동 안 함** | 빨강→파랑으로 썼으나 화면은 빨강 그대로. `*_eoa.cur` 수정 시각도 변하지 않음 (재생성 안 됨) |
-| `CursorBaseSize` 변경 → 크기 | **작동 안 함** | 32→96, 32→64 두 번 모두 화면 크기 그대로 |
+| flags | 반환 |
+|---|---|
+| `0x00` 없음 | True |
+| `0x01` UPDATEINIFILE | **False** |
+| `0x02` SENDCHANGE | True |
+| `0x03` 둘 다 | **False** |
 
-`SPI_SETCURSORS`는 **경로가 가리키는 파일을 다시 읽어올 뿐**이다. `CursorBaseSize`를 재적용하지도, `*_eoa.cur`을 재생성하지도 않는다. 그 둘은 설정 앱 내부에서만 일어나는 동작으로 보인다.
-
-### 주의: SPI_SETCURSORS 의 반환값을 믿지 말 것
-
-`SPIF_UPDATEINIFILE`을 함께 넘기면 **반환값이 `False`인데도 커서 갱신은 실제로 수행된다**(`LastError`는 0). 흑/백/반전 전환이 성공한 실행에서도 반환값은 `False`였다. 반환값만 보고 실패로 판단하면 안 된다.
-
-### 남은 확인 사항
-
-크기 조절이 안 되면 이 프로그램의 존재 의의가 절반 날아간다. 두 가지를 확인 중이다.
-
-1. `-Mode RefreshMatrix` — 플래그 조합(0x00/0x01/0x02/0x03)에 따라 결과가 달라지는가
-2. `-Mode SetCursor -Size N` — `LoadImage`로 `.cur`을 원하는 픽셀 크기로 읽어 `SetSystemCursor`로 올리면 크기가 바뀌는가
-
-2번이 되면 크기 조절은 이 경로로 구현한다. 임의 색상도 결국 색칠한 `.cur`을 직접 만들어 같은 API로 올리는 방식이 된다.
+반환값만 보고 실패로 판단하면 안 된다. 이 프로그램은 `SPIF_SENDCHANGE`만 쓴다.
 
 ---
 
-## cursor-probe.ps1 사용법
+## cursor-probe.ps1
 
-윈도우 PC에서 PowerShell 창을 열고 이 폴더로 이동. 관리자 권한 불필요.
+레지스트리 동작을 조사하는 데 쓴 스크립트. 앱과는 별개이며, 다른 윈도우 버전에서 동작이 다른지 확인할 때 다시 쓸 수 있다.
 
 | 모드 | 하는 일 |
 |---|---|
-| `Show` | 현재 레지스트리 값 + OS 빌드 정보 출력 |
+| `Show` | 현재 레지스트리 값 + OS 빌드 정보 |
 | `Watch` | 설정 앱을 조작하는 동안 변하는 값을 실시간 관찰 |
-| `Files` | 윈도우가 생성한 `*_eoa.cur` 파일 목록과 마지막 수정 시각 |
-| `Apply` | `CursorBaseSize` / `CursorType` / `CursorColor`를 직접 쓰고 `SPI_SETCURSORS` 호출 |
-| `ApplyScheme` | 위에 더해 **커서 경로 17개까지** 직접 써넣음 (`-Style White\|Black\|Inverted\|Custom`) |
-| `Refresh` | `SPI_SETCURSORS`만 호출 (SetCursor 되돌리기에도 사용) |
-| `RefreshMatrix` | `SPI_SETCURSORS`를 플래그 4종으로 호출하고 반환값/LastError 비교 |
-| `SetCursor` | `LoadImage` + `SetSystemCursor`로 화살표를 지정 픽셀 크기로 직접 교체 (`-Size N`) |
+| `Files` | 윈도우가 생성한 `*_eoa.cur` 목록과 수정 시각 |
+| `Apply` | `CursorBaseSize`/`CursorType`/`CursorColor`를 쓰고 새로고침 |
+| `ApplyScheme` | 커서 경로 17개를 스타일별로 직접 써넣음 (`-Style White\|Black\|Inverted\|Custom`) |
+| `RefreshMatrix` | `SPI_SETCURSORS`를 플래그 4종으로 호출하고 반환값 비교 |
+| `SetCursor` | `LoadImage` + `SetSystemCursor`로 화살표를 지정 픽셀 크기로 교체 |
+| `Refresh` | `SPI_SETCURSORS`만 호출 (되돌리기용) |
 | `Backup` / `Restore` | 백업 / 복구 |
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Show
 powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Watch
-powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Files
-powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Apply -Size 96 -Color "#0000FF" -Type 6
-powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode ApplyScheme -Style Black -Size 64
-powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode RefreshMatrix
 powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode SetCursor -Size 192
 powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Restore
 ```
 
-### 백업과 복구
+`Watch`/`Apply`/`ApplyScheme` 첫 실행 시 `cursor-backup.json`이 만들어진다. 값과 레지스트리 타입까지 기록하고, 백업 시점에 없던 값은 복원할 때 삭제한다. 이미 백업 파일이 있으면 덮어쓰지 않는다.
 
-`Watch` / `Apply` / `ApplyScheme` 첫 실행 시 `cursor-backup.json`이 자동 생성된다. 값과 **레지스트리 타입까지** 기록하고, 백업 시점에 없던 값은 복원할 때 삭제한다.
-
-> 이미 백업 파일이 있으면 덮어쓰지 않는다. 망가진 상태를 "원본"으로 덮어쓰는 사고를 막기 위해서다. 새로 뜨려면 파일을 지우고 다시 실행한다.
-
-`Restore`로도 안 돌아오면 수동으로: 설정 → 접근성 → 마우스 포인터 및 터치 → 스타일 **흰색**, 크기 슬라이더 **맨 왼쪽**.
-
-### 결과 공유
-
-모든 실행 기록이 `cursor-probe-log.txt`에 누적된다.
-
-> 스크립트는 커서가 실제로 바뀌었는지 알 수 없다. `SPI_SETCURSORS 호출 성공`은 API 반환값일 뿐이고, 로그오프해야 반영되는 상황에서도 똑같이 성공이라고 찍힌다. **화면 반영 여부는 사람이 눈으로 확인해야 한다.**
-
----
-
-## 확정 후 계획
-
-| 항목 | 결정 |
-|---|---|
-| 스택 | C# WinForms + **.NET Framework 4.8** (윈도우 기본 탑재라 런타임 설치 불필요, exe 100KB 안팎) |
-| 범위 | 화살표 커서만 |
-| 색상 | 프리셋 버튼 몇 개 + RGB 피커 |
-| 실행 형태 | 창 하나 띄워서 조절 후 종료 (트레이 상주 없음) |
-| 프리셋 | exe 옆 json 파일 |
-| 배포 | 단일 exe |
-
-> .NET 8 자체 포함 빌드는 exe가 60~70MB라 "가볍게"라는 목표와 맞지 않아 제외했다.
+실행 기록은 `cursor-probe-log.txt`에 누적된다.
