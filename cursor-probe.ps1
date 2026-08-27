@@ -10,6 +10,8 @@
    powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Show
    powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Watch
    powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Apply -Size 96 -Color "#FF0000" -Type 6
+   powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Files
+   powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode ApplyScheme -Style Black -Size 64
    powershell -ExecutionPolicy Bypass -File .\cursor-probe.ps1 -Mode Restore
 
  관리자 권한 불필요 (HKCU만 건드림)
@@ -18,8 +20,11 @@
 #>
 
 param(
-    [ValidateSet('Show', 'Watch', 'Apply', 'Refresh', 'Backup', 'Restore')]
+    [ValidateSet('Show', 'Watch', 'Apply', 'ApplyScheme', 'Files', 'Refresh', 'Backup', 'Restore')]
     [string]$Mode = 'Show',
+
+    [ValidateSet('White', 'Black', 'Inverted', 'Custom')]
+    [string]$Style = 'White',   # ApplyScheme 전용. 커서 스킴 경로를 직접 써넣을 때의 스타일
 
     [int]$Size = 0,          # CursorBaseSize. 32 = 기본. 설정 슬라이더 1~15 => 32~256
     [string]$Color = '',     # "#RRGGBB"
@@ -202,6 +207,27 @@ function Start-Watch {
     }
 }
 
+# --- 색상 값 기록 -------------------------------------------------------------
+function Set-CursorColorValue {
+    $hex = $Color.TrimStart('#')
+    if ($hex.Length -ne 6) { throw "Color는 #RRGGBB 형식이어야 합니다." }
+    $r = [Convert]::ToInt32($hex.Substring(0, 2), 16)
+    $g = [Convert]::ToInt32($hex.Substring(2, 2), 16)
+    $b = [Convert]::ToInt32($hex.Substring(4, 2), 16)
+
+    if ($RgbOrder) {
+        $dword = ($r -shl 16) -bor ($g -shl 8) -bor $b        # 0x00RRGGBB
+        $order = '0x00RRGGBB'
+    } else {
+        $dword = ($b -shl 16) -bor ($g -shl 8) -bor $r        # COLORREF = 0x00BBGGRR (Watch 로 확인 완료)
+        $order = 'COLORREF (0x00BBGGRR)'
+    }
+
+    if (-not (Test-Path $AccessKey)) { New-Item -Path $AccessKey -Force | Out-Null }
+    Set-ItemProperty -Path $AccessKey -Name 'CursorColor' -Value $dword -Type DWord
+    Write-Host ("  CursorColor <- 0x{0:X8}  [$order 순서로 기록]" -f $dword)
+}
+
 # --- Apply: 값을 직접 써넣고 즉시 반영되는지 확인 -----------------------------
 function Set-CursorValues {
     Write-Host ""
@@ -224,27 +250,13 @@ function Set-CursorValues {
         Write-Host "        색상 값을 써도 화면에 반영되지 않습니다. Watch 모드로 값을 먼저 확인하세요." -ForegroundColor Yellow
     }
 
-    if ($Color -ne '') {
-        $hex = $Color.TrimStart('#')
-        if ($hex.Length -ne 6) { throw "Color는 #RRGGBB 형식이어야 합니다." }
-        $r = [Convert]::ToInt32($hex.Substring(0, 2), 16)
-        $g = [Convert]::ToInt32($hex.Substring(2, 2), 16)
-        $b = [Convert]::ToInt32($hex.Substring(4, 2), 16)
+    if ($Color -ne '') { Set-CursorColorValue }
 
-        if ($RgbOrder) {
-            $dword = ($r -shl 16) -bor ($g -shl 8) -bor $b        # 0x00RRGGBB
-            $order = '0x00RRGGBB'
-        } else {
-            $dword = ($b -shl 16) -bor ($g -shl 8) -bor $r        # COLORREF = 0x00BBGGRR
-            $order = 'COLORREF (0x00BBGGRR)'
-        }
-
-        Set-ItemProperty -Path $AccessKey -Name 'CursorColor' -Value $dword -Type DWord
-        Write-Host ("  CursorColor <- 0x{0:X8}  [$order 순서로 기록]" -f $dword)
-    }
-
+    Show-ArrowStamp '적용 전'
     Write-Host ""
     Invoke-CursorRefresh | Out-Null
+    Start-Sleep -Milliseconds 500
+    Show-ArrowStamp '적용 후'
 
     # 설정 앱이 열려 있으면 값을 되돌려 쓸 수 있으므로, 실제로 남았는지 다시 읽어본다
     Write-Host ""
@@ -260,6 +272,147 @@ function Set-CursorValues {
     Write-Host "  >>> 안 바뀌었다면 로그오프 후 다시 확인해보세요."
     Write-Host "      (로그오프해야만 바뀐다면 커스텀 .cur 생성 방식으로 전환 필요)"
     Write-Host ""
+    Write-Host "  원래대로: -Mode Restore" -ForegroundColor DarkGray
+    Write-Host ""
+}
+
+
+# --- 윈도우가 생성한 커서 파일 관찰 -------------------------------------------
+# 색상을 바꾸면 윈도우는 %LOCALAPPDATA%\Microsoft\Windows\Cursors\*_eoa.cur 를
+# 새로 만들어서 커서 경로를 거기로 돌린다. 즉 색칠은 레지스트리 값이 아니라
+# 이 파일이 담당한다. 이 파일이 언제 다시 만들어지는지가 이 프로젝트의 핵심이다.
+$EoaDir = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Cursors'
+
+function Show-EoaFiles {
+    Write-Host ""
+    Write-Host "=== 윈도우 생성 커서 파일 ($EoaDir) ===" -ForegroundColor Cyan
+    if (-not (Test-Path $EoaDir)) {
+        Write-Host "  (폴더 없음 - 사용자 지정 색을 한 번도 적용하지 않은 상태)"
+        Write-Host ""
+        return
+    }
+    $files = Get-ChildItem -Path $EoaDir -File -ErrorAction SilentlyContinue | Sort-Object Name
+    if (-not $files) { Write-Host "  (파일 없음)"; Write-Host ""; return }
+    Write-Host ("  {0,-22} {1,8}  {2}" -f '파일', '크기', '마지막 수정 시각')
+    foreach ($f in $files) {
+        Write-Host ("  {0,-22} {1,8}  {2}" -f $f.Name, $f.Length, $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))
+    }
+    Write-Host ""
+}
+
+function Show-ArrowStamp([string]$label) {
+    $arrow = Join-Path $EoaDir 'arrow_eoa.cur'
+    if (Test-Path $arrow) {
+        $f = Get-Item $arrow
+        Write-Host "  [$label] arrow_eoa.cur  크기 $($f.Length)  수정 $($f.LastWriteTime.ToString('HH:mm:ss'))" -ForegroundColor DarkCyan
+    } else {
+        Write-Host "  [$label] arrow_eoa.cur 없음" -ForegroundColor DarkCyan
+    }
+}
+
+# --- 커서 스킴 경로를 직접 써넣기 ---------------------------------------------
+# CursorType 만 바꿔도 Cursors\Arrow 등의 경로는 그대로 남는다. 실제로 화면에
+# 그려지는 것은 그 경로가 가리키는 파일이므로, 경로까지 직접 써야 바뀔 수 있다.
+$SchemeMap = @{
+    'White' = @{
+        Name = 'Windows Aero'; Root = '%SystemRoot%\cursors\'
+        Files = [ordered]@{
+            AppStarting='aero_working.ani'; Arrow='aero_arrow.cur'; Crosshair=''; Hand='aero_link.cur'
+            Help='aero_helpsel.cur'; IBeam=''; No='aero_unavail.cur'; NWPen='aero_pen.cur'
+            Person='aero_person.cur'; Pin='aero_pin.cur'; SizeAll='aero_move.cur'; SizeNESW='aero_nesw.cur'
+            SizeNS='aero_ns.cur'; SizeNWSE='aero_nwse.cur'; SizeWE='aero_ew.cur'; UpArrow='aero_up.cur'
+            Wait='aero_busy.ani'
+        }
+    }
+    'Black' = @{
+        Name = 'Windows Black'; Root = '%SystemRoot%\cursors\'
+        Files = [ordered]@{
+            AppStarting='wait_r.cur'; Arrow='arrow_r.cur'; Crosshair='cross_r.cur'; Hand=''
+            Help='help_r.cur'; IBeam='beam_r.cur'; No='no_r.cur'; NWPen='pen_r.cur'
+            Person='person_r.cur'; Pin='pin_r.cur'; SizeAll='move_r.cur'; SizeNESW='size1_r.cur'
+            SizeNS='size4_r.cur'; SizeNWSE='size2_r.cur'; SizeWE='size3_r.cur'; UpArrow='up_r.cur'
+            Wait='busy_r.cur'
+        }
+    }
+    'Inverted' = @{
+        Name = 'Windows Inverted'; Root = '%SystemRoot%\cursors\'
+        Files = [ordered]@{
+            AppStarting='wait_i.cur'; Arrow='arrow_i.cur'; Crosshair='cross_i.cur'; Hand='aero_link_i.cur'
+            Help='help_i.cur'; IBeam='beam_i.cur'; No='no_i.cur'; NWPen='pen_i.cur'
+            Person='person_i.cur'; Pin='pin_i.cur'; SizeAll='move_i.cur'; SizeNESW='size1_i.cur'
+            SizeNS='size4_i.cur'; SizeNWSE='size2_i.cur'; SizeWE='size3_i.cur'; UpArrow='up_i.cur'
+            Wait='busy_i.cur'
+        }
+    }
+    'Custom' = @{
+        Name = 'Windows Aero'; Root = '$EOA$'
+        Files = [ordered]@{
+            AppStarting='busy_eoa.cur'; Arrow='arrow_eoa.cur'; Crosshair='cross_eoa.cur'; Hand='link_eoa.cur'
+            Help='helpsel_eoa.cur'; IBeam='ibeam_eoa.cur'; No='unavail_eoa.cur'; NWPen='pen_eoa.cur'
+            Person='person_eoa.cur'; Pin='pin_eoa.cur'; SizeAll='move_eoa.cur'; SizeNESW='nesw_eoa.cur'
+            SizeNS='ns_eoa.cur'; SizeNWSE='nwse_eoa.cur'; SizeWE='ew_eoa.cur'; UpArrow='up_eoa.cur'
+            Wait='wait_eoa.cur'
+        }
+    }
+}
+
+$StyleToCursorType = @{ 'White' = 0; 'Black' = 1; 'Inverted' = 2; 'Custom' = 6 }
+
+function Set-CursorScheme {
+    Write-Host ""
+    Write-Host "=== 스킴 경로 직접 적용 테스트 (Style = $Style) ===" -ForegroundColor Cyan
+    Show-OsInfo
+    Write-Host ""
+
+    $scheme  = $SchemeMap[$Style]
+    $isCustom = ($scheme.Root -eq '$EOA$')
+    $kind    = if ($isCustom) { 'String' } else { 'ExpandString' }
+    $root    = if ($isCustom) { $EoaDir.TrimEnd('\') + '\' } else { $scheme.Root }
+
+    if ($isCustom) {
+        $missing = @()
+        foreach ($fn in $scheme.Files.Values) {
+            if ($fn -ne '' -and -not (Test-Path (Join-Path $EoaDir $fn))) { $missing += $fn }
+        }
+        if ($missing.Count -gt 0) {
+            Write-Host "  경고: 아래 파일이 아직 없습니다. 설정 앱에서 사용자 지정 색을 한 번 적용해야 생깁니다." -ForegroundColor Yellow
+            Write-Host "        $($missing -join ', ')" -ForegroundColor Yellow
+        }
+    }
+
+    Show-ArrowStamp '적용 전'
+
+    Set-ItemProperty -Path $CursorsKey -Name '(default)' -Value $scheme.Name -Type String
+    Write-Host "  구성표 <- $($scheme.Name)"
+    foreach ($n in $scheme.Files.Keys) {
+        $fn = $scheme.Files[$n]
+        $val = if ($fn -eq '') { '' } else { "$root$fn" }
+        Set-ItemProperty -Path $CursorsKey -Name $n -Value $val -Type $kind
+    }
+    Write-Host "  커서 경로 $($scheme.Files.Count)개 <- $root  [$kind]"
+
+    if (-not (Test-Path $AccessKey)) { New-Item -Path $AccessKey -Force | Out-Null }
+    $ct = $StyleToCursorType[$Style]
+    Set-ItemProperty -Path $AccessKey -Name 'CursorType' -Value $ct -Type DWord
+    Write-Host "  CursorType <- $ct"
+
+    if ($Size -gt 0) {
+        Set-ItemProperty -Path $CursorsKey -Name 'CursorBaseSize' -Value $Size -Type DWord
+        $idx = [int][Math]::Round(($Size - 32) / 16) + 1
+        if ($idx -lt 1) { $idx = 1 }; if ($idx -gt 15) { $idx = 15 }
+        Set-ItemProperty -Path $AccessKey -Name 'CursorSize' -Value $idx -Type DWord
+        Write-Host "  CursorBaseSize <- $Size,  CursorSize <- $idx"
+    }
+
+    if ($Color -ne '') { Set-CursorColorValue }
+
+    Write-Host ""
+    Invoke-CursorRefresh | Out-Null
+    Start-Sleep -Milliseconds 500
+    Show-ArrowStamp '적용 후'
+
+    Write-Host ""
+    Write-Host "  >>> 지금 마우스를 움직여보세요. 커서가 '$Style' 스타일로 바뀌었습니까?" -ForegroundColor White
     Write-Host "  원래대로: -Mode Restore" -ForegroundColor DarkGray
     Write-Host ""
 }
@@ -335,6 +488,8 @@ try {
         'Show'    { Show-Current }
         'Watch'   { Save-Backup; Start-Watch }
         'Apply'   { Save-Backup; Set-CursorValues }
+        'ApplyScheme' { Save-Backup; Set-CursorScheme }
+        'Files'   { Show-EoaFiles }
         'Refresh' { Invoke-CursorRefresh | Out-Null }
         'Backup'  { Save-Backup }
         'Restore' { Restore-Backup }
