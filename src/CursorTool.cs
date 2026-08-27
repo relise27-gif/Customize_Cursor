@@ -234,13 +234,23 @@ namespace CustomizeCursor
     // ------------------------------------------------------------ 적용/복구
     internal static class CursorApplier
     {
+        /// <summary>폴더를 만들지 않고 경로만 돌려준다.</summary>
+        internal static string DataDirPath
+        {
+            get
+            {
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "CustomizeCursor");
+            }
+        }
+
+        /// <summary>없으면 만들고 경로를 돌려준다.</summary>
         internal static string DataDir
         {
             get
             {
-                string dir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "CustomizeCursor");
+                string dir = DataDirPath;
                 if (!Directory.Exists(dir)) { Directory.CreateDirectory(dir); }
                 return dir;
             }
@@ -412,21 +422,88 @@ namespace CustomizeCursor
             return snapped;
         }
 
-        private static string FilePath
+        private const string FileName = "cursor-settings.txt";
+
+        // 기본은 exe 옆이다. 들고 다니는 프로그램이라 설정도 같이 따라가는 편이 낫다.
+        // 다만 Program Files 처럼 쓸 수 없는 곳에 두면 저장이 실패하므로,
+        // 그때는 %LOCALAPPDATA% 로 조용히 옮겨 간다. 적용할 때마다 경고창을
+        // 띄우는 것보다 낫기 때문이다.
+        private static string ExeSettingsPath
         {
             get
             {
-                string exe = Application.ExecutablePath;
-                return Path.Combine(Path.GetDirectoryName(exe), "cursor-settings.txt");
+                string dir = Path.GetDirectoryName(Application.ExecutablePath);
+                if (string.IsNullOrEmpty(dir)) { return null; }
+                return Path.Combine(dir, FileName);
             }
+        }
+
+        private static string LocalSettingsPath
+        {
+            get { return Path.Combine(CursorApplier.DataDirPath, FileName); }
+        }
+
+        private static bool CanWriteTo(string dir)
+        {
+            try
+            {
+                string probe = Path.Combine(dir, "." + Guid.NewGuid().ToString("N") + ".tmp");
+                using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write)) { }
+                File.Delete(probe);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static string _savePath;
+
+        /// <summary>이번 실행에서 설정을 저장할 위치. 한 번 정하면 유지한다.</summary>
+        private static string SavePath
+        {
+            get
+            {
+                if (_savePath != null) { return _savePath; }
+                string exePath = ExeSettingsPath;
+                if (exePath != null && CanWriteTo(Path.GetDirectoryName(exePath)))
+                {
+                    _savePath = exePath;
+                }
+                else
+                {
+                    _savePath = LocalSettingsPath;
+                }
+                return _savePath;
+            }
+        }
+
+        /// <summary>
+        /// 읽을 파일을 고른다. 저장 위치에 파일이 있으면 그게 최신이다.
+        /// 없으면 exe 옆을 본다 - exe 와 함께 배포된 설정을 첫 실행에서 읽기 위해서다.
+        /// </summary>
+        private static string ResolveLoadPath()
+        {
+            string save = SavePath;
+            if (File.Exists(save)) { return save; }
+
+            string exePath = ExeSettingsPath;
+            if (exePath != null && File.Exists(exePath)) { return exePath; }
+
+            string local = LocalSettingsPath;
+            if (File.Exists(local)) { return local; }
+
+            return null;
         }
 
         internal static void Load()
         {
             try
             {
-                if (!File.Exists(FilePath)) { return; }
-                foreach (string raw in File.ReadAllLines(FilePath, Encoding.UTF8))
+                string path = ResolveLoadPath();
+                if (path == null) { return; }
+                foreach (string raw in File.ReadAllLines(path, Encoding.UTF8))
                 {
                     string line = raw.Trim();
                     if (line.Length == 0 || line.StartsWith("#")) { continue; }
@@ -465,24 +542,58 @@ namespace CustomizeCursor
             }
         }
 
-        internal static string Save()
+        private static string BuildText()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("# CustomizeCursor 설정 파일");
+            sb.AppendLine("size=" + Current.Size.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("color=" + Current.SerializeColor());
+            sb.AppendLine("autostart=" + (AutoStart ? "1" : "0"));
+            if (Slot1 != null) { sb.AppendLine("preset1=" + Slot1.Serialize()); }
+            if (Slot2 != null) { sb.AppendLine("preset2=" + Slot2.Serialize()); }
+            return sb.ToString();
+        }
+
+        private static string TryWrite(string path, string text)
         {
             try
             {
-                StringBuilder sb = new StringBuilder();
-                sb.AppendLine("# CustomizeCursor 설정 파일");
-                sb.AppendLine("size=" + Current.Size.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("color=" + Current.SerializeColor());
-                sb.AppendLine("autostart=" + (AutoStart ? "1" : "0"));
-                if (Slot1 != null) { sb.AppendLine("preset1=" + Slot1.Serialize()); }
-                if (Slot2 != null) { sb.AppendLine("preset2=" + Slot2.Serialize()); }
-                File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                File.WriteAllText(path, text, Encoding.UTF8);
                 return null;
             }
             catch (Exception ex)
             {
                 return ex.Message;
             }
+        }
+
+        /// <summary>저장한다. 성공하면 null, 실패하면 오류 메시지를 돌려준다.</summary>
+        internal static string Save()
+        {
+            string text = BuildText();
+
+            string primary = SavePath;
+            string error = TryWrite(primary, text);
+            if (error == null) { return null; }
+
+            // 폴더는 쓸 수 있는데 파일만 읽기 전용인 경우가 있다.
+            // 그럴 때도 %LOCALAPPDATA% 로 넘어가고, 이후 저장은 계속 그쪽으로 한다.
+            string fallback = LocalSettingsPath;
+            if (!string.Equals(primary, fallback, StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryWrite(fallback, text) == null)
+                {
+                    _savePath = fallback;
+                    return null;
+                }
+            }
+
+            return error;
         }
 
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
