@@ -1,0 +1,8 @@
+# 검증 스크립트가 만드는 로컬 파일
+cursor-backup.json
+cursor-probe-log.txt
+
+# 빌드 산출물
+bin/
+obj/
+*.user
